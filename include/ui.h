@@ -6,6 +6,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { UI_MASCOT_ACCOUNT, UI_MASCOT_SD, UI_MASCOT_DEFAULT, UI_MASCOT_CARTOLA, UI_MASCOT_COUNT };
+enum { UI_CONVERSATION, UI_CHARM, UI_CONTINUOUS, UI_MODE_COUNT };
+enum {
+    UI_SETTING_MODE, UI_SETTING_LANGUAGE, UI_SETTING_VOLUME, UI_SETTING_CAPTIONS,
+    UI_SETTING_AVATAR, UI_SETTING_NAME, UI_SETTING_BACKGROUND, UI_SETTING_TALK,
+    UI_SETTING_SYNC, UI_SETTING_LOGOUT, UI_SETTING_COUNT
+};
+
 typedef struct {
     int status;             // muse_status_t
     char detail[96];
@@ -18,11 +26,17 @@ typedef struct {
     int recording;          // 1 while L/R is held and the mic is sampling
     float record_level;     // 0..1 recent mic level (for the meter)
     unsigned record_ms;     // how long the current recording has run
+    int mode, english, settings, setting_row, volume, captions;
+    int mascot, background, talk_keys, continuous;
+    int speaking, loading_audio, confirm_logout;
+    float speech_level;
+    char assistant[48];
     int autorotate;         // 1 when the motion sensor drives the rotation
     int battery_level;      // PTMU charge bars 0..5, -1 when unknown (hidden)
     int battery_charging;   // 1 while the charger is plugged in
 } ui_state_t;
 
+const char *ui_text(const char *english);
 int ui_setup_tap(const setup_view *view,int px,int py);
 void ui_forget(void);
 void ui_revision(const char *text,int from_last);
@@ -64,6 +78,8 @@ void ui_handle_touch(int down, int held, int up, int px, int py);
 // the caller can open the composer just like pressing A. The flag is cleared
 // by the call.
 int ui_take_input_tap(void);
+int ui_take_setting_tap(void);
+int ui_take_settings_tap(void);
 
 // Returns 1 once after the player taps the "B chats" chip on the input bar, so
 // the caller can open the chat picker just like pressing B. Cleared by the call.
@@ -77,7 +93,7 @@ int ui_touch_talk_held(void);
 // 0 = upright, 1 = rotated 90 deg clockwise (console turned clockwise, top
 // screen on the right), 2 = rotated 90 deg counter-clockwise. Both screens
 // turn together. ui_cycle_rotation() steps 0 -> 1 -> 2 -> 0 and remembers
-// the choice in sdmc:/muse/rotation.txt.
+// the choice in sdmc:/paises-muse/rotation.txt.
 void ui_set_rotation(int rot);
 int ui_get_rotation(void);
 void ui_cycle_rotation(void);

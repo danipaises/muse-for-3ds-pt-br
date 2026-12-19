@@ -469,13 +469,65 @@ static void render_rot(const char *name, const ui_state_t *st, unsigned now_ms, 
 
 int main(int argc, char **argv)
 {
-    if (argc > 1)
+    if (argc > 1 && argv[1][0])
         g_filter = argv[1];
     if (argc > 2)
         g_out_dir = argv[2];
 
     if (!ui_init()) return 1;
     ui_state_t st;
+
+    begin_state(&st, MUSE_STATUS_READY, "", 1, 0, 1);
+    st.mode = UI_CHARM;
+    st.volume = 75;
+    strcpy(st.assistant, "Meu Muse");
+    render("charm", &st, 1000);
+    render_rot("charm_cw", &st, 1000, 1);
+    render_rot("charm_ccw", &st, 1000, 2);
+    st.recording = 1;
+    st.record_level = .42f;
+    render("charm_listening", &st, 1150);
+    st.recording = 0;
+    st.status = MUSE_STATUS_THINKING;
+    render("charm_thinking", &st, 1300);
+    st.status = MUSE_STATUS_READY;
+    st.speaking = 1;
+    st.speech_level = .56f;
+    st.captions = 1;
+    st.background = 2;
+    ui_history_push(1, "Olá! Posso ajudar a organizar seus lembretes de hoje.");
+    render("charm_speaking", &st, 1450);
+    st.speaking = 0;
+    st.settings = 1;
+    st.setting_row = UI_SETTING_VOLUME;
+    render("charm_settings", &st, 1600);
+    render_rot("charm_settings_cw", &st, 1600, 1);
+    st.settings = 0;
+    st.captions = 0;
+    st.mode = UI_CONTINUOUS;
+    st.continuous = 1;
+    render("charm_continuous", &st, 1700);
+    st.connected = 0;
+    st.status = MUSE_STATUS_ERROR;
+    strcpy(st.error, "Sem conexão. X tenta novamente.");
+    render("charm_offline", &st, 1800);
+
+    begin_state(&st, MUSE_STATUS_READY, "", 1, 0, 1);
+    st.mode = UI_CHARM;
+    st.mascot = UI_MASCOT_CARTOLA;
+    st.volume = 75;
+    render("cartola_idle", &st, 1000);
+    render_rot("cartola_idle_cw", &st, 1000, 1);
+    st.speaking = 1;
+    st.speech_level = .7f;
+    ui_draw(&st, 1020);
+    render("cartola_speaking_start", &st, 1020);
+    render("cartola_speaking", &st, 1160);
+    st.speaking = 0;
+    st.settings = 1;
+    st.setting_row = UI_SETTING_AVATAR;
+    render("cartola_settings", &st, 1200);
+    render_rot("cartola_settings_cw", &st, 1220, 1);
 
     // 1. sign-in screen (SD setup)
     begin_state(&st, MUSE_STATUS_IDLE, "starting...", 0, 1, 0);

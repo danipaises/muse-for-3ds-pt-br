@@ -11,7 +11,7 @@
 // Hold L or R to record; on release the take is trimmed and handed back as
 // raw PCM for muse_send_voice().
 #define VOICE_RATE 16364
-#define VOICE_MAX_SECS 15
+#define VOICE_MAX_SECS 30
 #define VOICE_MIN_MS 300
 
 // 0 ok, -1 microphone unavailable.

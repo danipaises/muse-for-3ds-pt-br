@@ -21,7 +21,7 @@
 
 // Static buffers: micInit wants a 0x1000-aligned block for the shared-memory
 // ring, and a fixed take buffer means recording never depends on the heap
-// (the whole module is ~1 MB of .bss, negligible next to the app's budget).
+// (the two buffers use ~1.5 MiB of .bss, negligible next to the app's budget).
 static u8 s_ring[MIC_RING_BYTES] __attribute__((aligned(0x1000)));
 static u8 s_take[TAKE_BYTES] __attribute__((aligned(16)));
 static u32 s_ring_size; // micGetSampleDataSize() (ring minus the offset word)

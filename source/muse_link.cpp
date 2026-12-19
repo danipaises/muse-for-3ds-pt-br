@@ -44,14 +44,14 @@ using namespace musegadgets::noise::core;
 #define GATEWAY_PORT 443
 #define NOISE_PATH "/v1/noise"
 #define WEB_APP_ID "hatch-web"
-#define COOKIE_PATH "sdmc:/muse/cookie.txt"
-#define NODEID_PATH "sdmc:/muse/node_id.txt"
+#define COOKIE_PATH "sdmc:/paises-muse/cookie.txt"
+#define NODEID_PATH "sdmc:/paises-muse/node_id.txt"
 
 #define WS_OUT_CAP 66048
 #define SCRATCH_CAP (96 * 1024)
 #define MAX_STREAMS 12
 
-enum { SK_NONE = 0, SK_CTRL, SK_SUB, SK_CHAT, SK_LIST, SK_HIST, SK_AVATAR_ID, SK_AVATAR_IMG };
+enum { SK_NONE = 0, SK_CTRL, SK_SUB, SK_CHAT, SK_LIST, SK_HIST, SK_AVATAR_ID, SK_AVATAR_IMG, SK_TTS };
 
 struct Stream {
     int64_t id = 0;
@@ -125,6 +125,10 @@ struct Link {
 
 
     int64_t post = 0;
+    int64_t tts_stream = 0;
+    uint32_t tts_started = 0;
+    char tts_message[96] = {};
+    bool tts_legacy = false;
     bool subscribed = false, failed = false, history_dirty = false;
     uint32_t turn_start = 0, subscribe_start = 0, history_start = 0;
     uint32_t last_rx = 0;
@@ -241,7 +245,7 @@ static void sanitize_cookie(const char *in, char *out, size_t cap)
 }
 
 static char once[MUSE_COOKIE_MAX];
-static const char *ONCE_PATH = "sdmc:/muse/once.txt";
+static const char *ONCE_PATH = "sdmc:/paises-muse/once.txt";
 extern "C" int muse_has_credentials(void)
 {
     Device d{};
@@ -616,7 +620,7 @@ static void free_stream(Link *l, int64_t id)
         if (l->streams[i].kind != SK_NONE && l->streams[i].id == id) {
             l->streams[i].kind = SK_NONE;
             l->streams[i].id = 0;
-            l->streams[i].buf.clear();
+            std::vector<uint8_t>().swap(l->streams[i].buf);
             l->streams[i].buf.shrink_to_fit();
         }
     }
@@ -866,7 +870,7 @@ static void fail_turn(Link *l, const char *reason)
     set_status(l, MUSE_STATUS_READY, "online");
 }
 
-static void finish_message(Link *l, const char *final_text)
+static void finish_message(Link *l, const char *final_text, bool final = false)
 {
     std::string full;
     if (final_text && final_text[0]) {
@@ -879,6 +883,11 @@ static void finish_message(Link *l, const char *final_text)
     if (l->turn_msg_id[0]) {
         if (l->recent.size() >= 60) l->recent.erase(l->recent.begin());
         l->recent.emplace_back(l->turn_msg_id);
+    }
+    if (final && l->turn_active && l->turn_voice && l->turn_msg_id[0] && g_cb.on_reply_audio) {
+        snprintf(l->tts_message, sizeof l->tts_message, "%s", l->turn_msg_id);
+        l->tts_started = net_now_ms();
+        l->tts_legacy = false;
     }
     l->voice_data=nullptr;
     l->turn_active = false;
@@ -1091,14 +1100,14 @@ static void handle_event_line(Link *l, const char *line, size_t len)
         const char *final_text = jstr(payload, "display_text");
         if (!final_text)
             final_text = jstr(payload, "content");
-        finish_message(l, final_text);
+        finish_message(l, final_text, true);
     } else if (fullmsg) {
         const cJSON *ready = cJSON_GetObjectItemCaseSensitive(payload, "display_text_ready");
         if (!(ready && cJSON_IsFalse(ready))) {
             const char *final_text = jstr(payload, "display_text");
             if (!final_text)
                 final_text = jstr(payload, "content");
-            finish_message(l, final_text);
+            finish_message(l, final_text, true);
         }
     }
     cJSON_Delete(root);
@@ -1164,7 +1173,7 @@ static void stream_feed(Link *l, Stream *s, const uint8_t *data, size_t len)
 {
     if (!s || len == 0)
         return;
-    if (s->overflow) return;
+    if (s->overflow || (s->kind == SK_TTS && (s->status < 200 || s->status >= 300))) return;
     if (s->buf.size() + len > 512 * 1024) {
         s->status = 0;
         if (!s->overflow)
@@ -1472,6 +1481,16 @@ static void finish_stream(Link *l, Stream *s)
         } else if (s->status) {
             cb_log("avatar: identity -> HTTP %d", s->status);
         }
+    } else if (s->kind == SK_TTS) {
+        l->tts_stream = 0;
+        if (s->status == 404 && !l->tts_legacy) {
+            l->tts_legacy = true;
+            return;
+        }
+        l->tts_message[0] = 0;
+        const bool ok = s->status >= 200 && s->status < 300 && !s->overflow && !s->buf.empty();
+        if (g_cb.on_reply_audio)
+            g_cb.on_reply_audio(ok ? s->buf.data() : nullptr, ok ? s->buf.size() : 0);
     } else if (s->kind == SK_AVATAR_IMG) {
         if (l->avatar_img_stream == s->id)
             l->avatar_img_stream = 0;
@@ -1652,6 +1671,8 @@ extern "C" void muse_disconnect(void)
     l->recent.clear();
     l->failed = l->subscribed = false;
     l->avatar_id_stream = l->avatar_img_stream = 0;
+    l->tts_stream = 0;
+    l->tts_message[0] = 0;
     memset(l->cookie,0,sizeof(l->cookie));
     memset(l->token,0,sizeof(l->token));
     memset(l->notary,0,sizeof(l->notary));
@@ -1689,11 +1710,11 @@ extern "C" int muse_forget(void)
     return ok ? 0 : -1;
 }
 
-extern "C" int muse_busy(void) { return g_link && g_link->turn_active; }
+extern "C" int muse_busy(void) { return g_link && (g_link->turn_active || g_link->tts_message[0]); }
 extern "C" int muse_can_send(void)
 {
     Link *l = g_link;
-    return l && l->connected && !l->failed && !l->turn_active && !l->hist_stream &&
+    return l && l->connected && !l->failed && !l->turn_active && !l->tts_message[0] && !l->hist_stream &&
            (l->subscribed || l->chat_pending_new);
 }
 
@@ -1755,7 +1776,7 @@ static int advance_connect(Link *l, char *err, size_t err_cap)
     case Phase::Session: {
         int stored=l->device.load();
         if (stored<0) {
-            snprintf(err,err_cap,"Cannot read device pairing. Y forgets it.");
+            snprintf(err,err_cap,"Cannot read device pairing. Y opens settings.");
             return -1;
         }
         if (stored) {
@@ -2010,6 +2031,35 @@ extern "C" int muse_connect(char *err, size_t err_cap)
 // ---------------------------------------------------------------------------
 
 static bool pump_upload(Link *l);
+static void cancel_reply_audio(Link *l)
+{
+    if (l->tts_stream) {
+        reset_stream(l, l->tts_stream, "audio cancelled");
+        free_stream(l, l->tts_stream);
+        l->tts_stream = 0;
+    }
+    l->tts_message[0] = 0;
+}
+
+static void pump_reply_audio(Link *l, uint32_t now)
+{
+    if (!l->tts_message[0]) return;
+    if (now - l->tts_started < 45000) {
+        if (l->tts_stream) return;
+        char encoded[3 * sizeof l->tts_message + 1];
+        if (http_url_encode(l->tts_message, encoded, sizeof encoded) >= 0) {
+            char path[384];
+            snprintf(path, sizeof path, "%s?message_id=%s",
+                     l->tts_legacy ? "/voice/tts-stream" : "/api/voice/tts-stream", encoded);
+            HeaderView accept = {StringView("Accept"), StringView("audio/mpeg")};
+            l->tts_stream = open_stream(l, SK_TTS, "GET", path, &accept, 1, nullptr, 0, true);
+            if (l->tts_stream) return;
+        }
+    }
+    cancel_reply_audio(l);
+    if (g_cb.on_reply_audio) g_cb.on_reply_audio(nullptr, 0);
+}
+
 extern "C" int muse_poll(int timeout_ms)
 {
     Link *l = g_link;
@@ -2035,6 +2085,7 @@ extern "C" int muse_poll(int timeout_ms)
         l->failed = true; // retire the subscription before a new turn
         return 0;
     }
+    pump_reply_audio(l, now);
     int n = ws_recv(&l->ws, l->wsRx.data(), l->wsRx.size(), timeout_ms);
     if (l->ws.last_data_ms) l->last_rx = l->ws.last_data_ms;
     if (n == 0)
@@ -2195,15 +2246,15 @@ extern "C" int muse_send_chat(const char *text)
 // The transcript comes back as a message.user row on /chat/subscribe.
 
 #define MUSE_VOICE_NOTE_INSTRUCTION \
-    "This query comes from a voice note, never answer in markdown format or with " \
-    "emojis; use plain text, because emojis and markdown cause problems for audio playback."
+    "A gravação é em português brasileiro. Responda em português brasileiro, " \
+    "com frases curtas, sem Markdown ou emojis."
 
 static const char VOICE_NOTE_HEAD[] =
-    "{\"message\":\"" MUSE_VOICE_NOTE_INSTRUCTION "\",\"output_modality\":\"text\"";
+    "{\"message\":\"" MUSE_VOICE_NOTE_INSTRUCTION "\",\"output_modality\":\"voice\"";
 
 static const char VOICE_NOTE_ITEMS[] =
-    ",\"items\":[{\"type\":\"file\","
-    "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\"";
+    ",\"items\":[{\"type\":\"text\",\"text\":\"" MUSE_VOICE_NOTE_INSTRUCTION "\"},"
+    "{\"type\":\"file\",\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\"";
 
 static const char VOICE_NOTE_TAIL[] = "\"}]}";
 
@@ -2302,6 +2353,7 @@ static bool pump_upload(Link *l)
         memcpy(raw,l->voice_header,44);
         p+=sprintf(p,"%s",VOICE_NOTE_HEAD);
         if (*l->chat_id) p+=sprintf(p,",\"session_id\":\"%s\"",l->chat_id);
+        if (l->device.active()) p+=sprintf(p,",\"device_id\":\"%s\"",l->node_id);
         p+=sprintf(p,"%s",VOICE_NOTE_ITEMS);
     }
     memcpy(raw+prefix,l->voice_data+(off+prefix-44),n-prefix);
@@ -2321,7 +2373,9 @@ extern "C" void muse_cancel_turn(void)
 {
     Link *l = g_link;
     if (!l) return;
+    bool in_flight = l->turn_active;
     cancel_turn_state(l);
+    if (in_flight) l->failed = true; // Late reply events must not belong to the next turn.
     set_status(l, MUSE_STATUS_READY, "online");
 }
 
@@ -2331,6 +2385,7 @@ extern "C" void muse_cancel_turn(void)
 
 static void cancel_turn_state(Link *l)
 {
+    cancel_reply_audio(l);
     l->voice_data = nullptr;
     if (l->post) {
         reset_stream(l,l->post,"cancel");

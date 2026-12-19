@@ -43,3 +43,9 @@ under [Apache-2.0](third_party/jsqr/LICENSE). The browser bundle is from
 npm package jsqr@1.4.0, with trailing whitespace removed. It runs locally.
 The Python helper uses separately installed cryptography, optional OpenCV
 and, for Bluetooth pairing only, the Linux Muse Gadget SDK.
+
+## minimp3
+
+The bundled `third_party/minimp3/minimp3.h` decodes MP3 responses locally.
+It comes from [minimp3 at 1e6bba1](https://github.com/lieff/minimp3/tree/1e6bba12c4e0a9dbe6f6df3f2b63948afd408a13)
+under CC0 1.0. The upstream header and license are included unchanged.

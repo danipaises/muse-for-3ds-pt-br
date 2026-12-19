@@ -10,6 +10,7 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #define STBI_NO_FAILURE_STRINGS
 #include "stb_image.h"
@@ -18,14 +19,16 @@
 #include "muse_link.h"
 #include "ui.h"
 
-#define AVATAR_JPG_PATH "sdmc:/muse/avatar.jpg"
-#define AVATAR_META_PATH "sdmc:/muse/avatar.txt"
+#define AVATAR_JPG_PATH "sdmc:/paises-muse/avatar.jpg"
+#define AVATAR_META_PATH "sdmc:/paises-muse/avatar.txt"
 #define AVATAR_MAX_BYTES (512 * 1024)
 #define AVATAR_MIN_EDGE 16
 #define AVATAR_MAX_EDGE 512
 
 static char s_cached_vm[160];
 static int64_t s_cached_rev;
+static int s_local;
+static char s_current_vm[160];
 
 static uint8_t *read_file(const char *path, size_t *out_len)
 {
@@ -136,7 +139,7 @@ static void matte_white(uint8_t *rgba, int w, int h)
     free(queue);
 }
 
-static int decode_and_show(const uint8_t *jpeg, size_t len)
+static int decode_and_show(const uint8_t *jpeg, size_t len, int matte)
 {
     if (len == 0 || len > AVATAR_MAX_BYTES)
         return -1;
@@ -151,7 +154,7 @@ static int decode_and_show(const uint8_t *jpeg, size_t len)
         stbi_image_free(rgba);
         return -1;
     }
-    matte_white(rgba, w, h);
+    if (matte) matte_white(rgba, w, h);
     ui_set_avatar(rgba, w, h);
     stbi_image_free(rgba);
     return ui_has_avatar() ? 0 : -1;
@@ -161,7 +164,8 @@ void avatar_init(void) { ui_clear_avatar(); }
 
 int avatar_forget(void)
 {
-    ui_clear_avatar();
+    if (!s_local) ui_clear_avatar();
+    s_current_vm[0] = 0;
     memset(s_cached_vm,0,sizeof(s_cached_vm));
     s_cached_rev=0;
     int bad = remove(AVATAR_JPG_PATH) && errno != ENOENT;
@@ -185,7 +189,7 @@ static void load_cached(const char *owner)
         }
         fclose(f);
     }
-    if (!s_cached_vm[0] || strcmp(owner,s_cached_vm) || decode_and_show(jpg, len) != 0) {
+    if (!s_cached_vm[0] || strcmp(owner,s_cached_vm) || (!s_local && decode_and_show(jpg, len, 1) != 0)) {
         // Corrupt or unreadable cache: drop it and keep the built-in Jolly.
         remove(AVATAR_JPG_PATH);
         remove(AVATAR_META_PATH);
@@ -197,12 +201,13 @@ static void load_cached(const char *owner)
 
 void avatar_on_connected(const char *vm_id)
 {
+    snprintf(s_current_vm, sizeof s_current_vm, "%s", vm_id ? vm_id : "");
     if (vm_id && *vm_id && !s_cached_vm[0]) load_cached(vm_id);
     if (!vm_id)
         vm_id = "";
     if (s_cached_vm[0] && strcmp(s_cached_vm, vm_id) != 0) {
         // Cache belongs to another VM/account: hide it and forget it.
-        ui_clear_avatar();
+        if (!s_local) ui_clear_avatar();
         remove(AVATAR_JPG_PATH);
         remove(AVATAR_META_PATH);
         s_cached_vm[0] = '\0';
@@ -216,7 +221,7 @@ void avatar_on_fetched(const uint8_t *jpeg, size_t len, int64_t updated_ms)
 {
     if (!jpeg || len == 0 || len > AVATAR_MAX_BYTES)
         return;
-    if (decode_and_show(jpeg, len) != 0) {
+    if (!s_local && decode_and_show(jpeg, len, 1) != 0) {
         // Keep whatever avatar is on screen; the next refresh tries again.
         return;
     }
@@ -233,4 +238,24 @@ void avatar_on_fetched(const uint8_t *jpeg, size_t len, int64_t updated_ms)
     if (fclose(f) || !ok) { remove(AVATAR_META_PATH); return; }
     snprintf(s_cached_vm,sizeof(s_cached_vm),"%s",muse_vm_id());
     s_cached_rev=updated_ms;
+}
+
+int avatar_show_local(int enabled)
+{
+    if (!enabled) {
+        s_local = 0;
+        ui_clear_avatar();
+        if (s_current_vm[0]) load_cached(s_current_vm);
+        return 0;
+    }
+    const char *paths[] = {"sdmc:/paises-muse/personal.png", "sdmc:/paises-muse/personal.jpg"};
+    for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        size_t size = 0;
+        uint8_t *data = read_file(paths[i], &size);
+        if (!data) continue;
+        int result = decode_and_show(data, size, 0);
+        free(data);
+        if (!result) { s_local = 1; return 0; }
+    }
+    return -1;
 }

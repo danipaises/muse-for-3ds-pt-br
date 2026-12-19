@@ -12,7 +12,7 @@ extern "C" {
 }
 
 #ifndef MUSE_DEVICE_FILE
-#define MUSE_DEVICE_FILE "sdmc:/muse/device.json"
+#define MUSE_DEVICE_FILE "sdmc:/paises-muse/device.json"
 #endif
 static const char file[] = MUSE_DEVICE_FILE;
 static const char temp[] = MUSE_DEVICE_FILE ".new";

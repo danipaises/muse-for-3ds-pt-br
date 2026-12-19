@@ -52,6 +52,7 @@ typedef struct {
     void (*on_avatar)(const uint8_t *jpeg, size_t len, int64_t updated_ms);
     void (*on_failure)(const char *reason);
     void (*on_revision)(const char *text, int from_last);
+    void (*on_reply_audio)(const uint8_t *mp3, size_t size); // NULL on scoped audio failure
 } muse_callbacks_t;
 
 typedef struct {
@@ -65,7 +66,7 @@ int muse_select(int index, char *label, size_t cap);
 
 void muse_link_set_callbacks(const muse_callbacks_t *cbs);
 
-// --- cookie storage (sdmc:/muse/cookie.txt) ---
+// --- cookie storage (sdmc:/paises-muse/cookie.txt) ---
 // hatch_sess values are long opaque tokens (observed ~920 chars, URL-encoded
 // ":" included), so allow plenty of headroom everywhere a cookie is buffered.
 #define MUSE_COOKIE_MAX 2048

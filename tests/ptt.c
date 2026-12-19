@@ -3,6 +3,7 @@
 #undef main
 #include "source/ui.c"
 #include <sys/stat.h>
+#define KEY_LEFT (1u<<5)
 #define KEY_L (1u<<9)
 #define KEY_R (1u<<8)
 #define KEY_START (1u<<3)
@@ -28,8 +29,9 @@ typedef int SwkbdButton;
 #define SWKBD_BUTTON_RIGHT 1
 #define hidTouchRead(t) (*(t) = (touchPosition){0,0})
 static int frame=0,fail=0,uploads=0,starts=0;
-static u32 inputs[6];
-static int aptMainLoop(void) { return ++frame <= 4; }
+static u32 inputs[8];
+static int frames = 4;
+static int aptMainLoop(void) { return ++frame <= frames; }
 static u32 hidKeysHeld(void) { return inputs[frame]; }
 static u32 hidKeysDown(void) { return inputs[frame] & ~inputs[frame-1]; }
 static u32 hidKeysUp(void) { return inputs[frame-1] & ~inputs[frame]; }
@@ -53,6 +55,10 @@ static int PTMU_GetBatteryChargeState(u8 *c){*c=0;return 0;}
 void speech_stop(void){}
 void speech_pump(void){}
 int speech_toggle(const char*t){return 0;}
+int speech_play_mp3(const uint8_t *p,size_t n){return -1;}
+int speech_active(void){return 0;}
+float speech_level(void){return 0;}
+void speech_set_volume(unsigned v){}
 int avatar_forget(void){return 0;}
 int muse_forget(void){return 0;}
 void muse_forget_memory(void){}
@@ -71,6 +77,8 @@ int motion_init(void){return 0;}
 void motion_shutdown(void){}
 int motion_poll(unsigned now,int r){return -1;}
 void avatar_init(void){}
+int avatar_show_local(int e){return -1;}
+void muse_avatar_set_revision(int64_t t){}
 void avatar_on_connected(const char*v){}
 void avatar_on_fetched(const uint8_t*j,size_t n,int64_t t){}
 int net_init(void){return 0;}
@@ -189,7 +197,13 @@ int main(int argc,char**argv) {
    fail=!strcmp(mode,"failure");
    logout_test=!strcmp(mode,"logout");
    int normal=!strcmp(mode,"normal");
-   if(logout_test) inputs[2]=KEY_Y;
+   if(logout_test) {
+       frames=6;
+       inputs[2]=KEY_Y;
+       inputs[3]=KEY_UP;
+       inputs[4]=KEY_A;
+       inputs[6]=KEY_A;
+   }
    else {
        inputs[1]=KEY_L;
        if(!normal && !fail) inputs[2]=KEY_L|KEY_B;
@@ -207,6 +221,6 @@ int main(int argc,char**argv) {
         : normal ? uploads==1 && starts==1
         : fail ? starts==2 && uploads==1
         : uploads==0;
-   printf("%s %s\n",ok?"PASS":"FAIL",logout_test?"Y clears account UI":normal?"physical release sends once":fail?"can record again after immediate send error":"B while holding L does not send");
+   printf("%s %s\n",ok?"PASS":"FAIL",logout_test?"confirmed settings disconnect clears account UI":normal?"physical release sends once":fail?"can record again after immediate send error":"B while holding L does not send");
    return ok?0:1;
 }

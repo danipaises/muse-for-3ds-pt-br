@@ -18,6 +18,9 @@
 #include "ui_logo.h"
 #include "qrcode.h"
 #include "muse_link.h"
+#ifdef __3DS__
+#include "cartola_atlas_bin.h"
+#endif
 
 
 // Landscape (upright) canvas sizes, and the portrait canvas used when the
@@ -38,7 +41,7 @@
 // the mirror case (console turned counter-clockwise, top screen on the left).
 enum { ROT_NONE = 0, ROT_CW = 1, ROT_CCW = 2 };
 static int s_rot = ROT_NONE;
-static const char *ROT_FILE = "sdmc:/muse/rotation.txt";
+static const char *ROT_FILE = "sdmc:/paises-muse/rotation.txt";
 
 static int ui_portrait(void) { return s_rot != ROT_NONE; }
 static float top_w(void) { return ui_portrait() ? (float)PORT_W : (float)TOP_W; }
@@ -178,6 +181,26 @@ static unsigned s_toast_until;
 
 // Active chat (mirrors the link layer's state; shown in the header and chip).
 static char s_chat_id[MUSE_CHAT_ID_MAX];
+static int s_english = 1;
+static int s_mode, s_settings, s_settings_tap, s_stop_voice;
+static int s_mascot, s_was_speaking;
+static int s_setting_tap = -1;
+
+const char *ui_text(const char *english)
+{
+    if (s_english || !english) return english;
+    static const struct { const char *en, *pt; } strings[] = {
+#define UI_STRING(en, pt) {en, pt},
+#include "ui_strings.inc"
+#undef UI_STRING
+    };
+    for (unsigned i = 0; i < sizeof strings / sizeof strings[0]; i++)
+        if (!strcmp(english, strings[i].en)) return strings[i].pt;
+    return english;
+}
+
+#define tr ui_text
+
 static char s_chat_title[96] = "Main chat";
 static int s_chat_is_side;
 static int s_chat_is_new;
@@ -261,9 +284,9 @@ void ui_chat_set_active(const char *id, const char *title, int is_side, int is_n
     snprintf(s_chat_id, sizeof(s_chat_id), "%s", id ? id : "");
     if (is_side)
         snprintf(s_chat_title, sizeof(s_chat_title), "%s",
-                 (title && title[0]) ? title : "Side chat");
+                 (title && title[0]) ? title : tr("Side chat"));
     else
-        snprintf(s_chat_title, sizeof(s_chat_title), "%s", "Main chat");
+        snprintf(s_chat_title, sizeof(s_chat_title), "%s", tr("Main chat"));
     s_chat_is_side = is_side ? 1 : 0;
     s_chat_is_new = is_new ? 1 : 0;
 
@@ -823,8 +846,8 @@ static void draw_reader(void)
     for (int i=0;i<rows && first+i<book.count;i++)
         draw_line(&book,first+i,reading,F_HEAD,16,34+i*font_lh(F_HEAD));
     text_centered(F_SMALL,top_w()/2,top_h()-31,COL_ACCENT,1,
-        unread?"New answer below":"Up / Down to turn page");
-    text_centered(F_SMALL,top_w()/2,top_h()-17,COL_DIM,1,"Right: read / stop    B: close");
+        tr(unread ? "New answer below" : "Up / Down to turn page"));
+    text_centered(F_SMALL,top_w()/2,top_h()-17,COL_DIM,1,tr("Right: read / stop    B: close"));
 }
 
 // Word-wrap into lines[][WRAP_LINE_BYTES]; returns line count.
@@ -1194,8 +1217,11 @@ int ui_init(void)
     return 1;
 }
 
+static void cartola_shutdown(void);
+
 void ui_shutdown(void)
 {
+    cartola_shutdown();
     ui_clear_avatar();
     C3D_TexDelete(&s_logo_tex);
     C3D_TexDelete(&s_tex);
@@ -1272,6 +1298,78 @@ static void jolly_smile(float cx, float cy, float half_w, float depth, float r, 
 // Current Muse avatar still in place of Jolly: same ground shadow, thinking
 // halo, breathing bob and thinking bounce. The picture is square with a small
 // margin around the character (~94% of its height).
+enum { CARTOLA_IDLE, CARTOLA_HEAD, CARTOLA_HAT, CARTOLA_GLASSES };
+#define CARTOLA_EDGE 128
+#define CARTOLA_ATLAS_EDGE (CARTOLA_EDGE * 2)
+#define CARTOLA_ATLAS_BYTES (CARTOLA_ATLAS_EDGE * CARTOLA_ATLAS_EDGE * 4u)
+static C3D_Tex s_cartola_tex;
+static Tex3DS_SubTexture s_cartola_sub[4];
+static int s_cartola_ready;
+static float s_cartola_energy;
+static unsigned s_cartola_started;
+
+static void cartola_shutdown(void)
+{
+    if (s_cartola_ready) C3D_TexDelete(&s_cartola_tex);
+    s_cartola_ready = 0;
+    s_cartola_energy = 0;
+    s_was_speaking = 0;
+}
+
+static void cartola_prepare(void)
+{
+    if (s_cartola_ready) return;
+#ifdef __3DS__
+    const u8 *pixels = cartola_atlas_bin;
+#else
+    // The software preview reads the same texture embedded in the console build.
+    static u8 preview[CARTOLA_ATLAS_BYTES];
+    FILE *file = fopen("../../data/cartola_atlas.bin", "rb");
+    if (!file) return;
+    size_t count = fread(preview, 1, sizeof preview, file);
+    fclose(file);
+    if (count != sizeof preview) return;
+    const u8 *pixels = preview;
+#endif
+    if (!C3D_TexInit(&s_cartola_tex, CARTOLA_ATLAS_EDGE, CARTOLA_ATLAS_EDGE, GPU_RGBA8)) return;
+    C3D_TexUpload(&s_cartola_tex, pixels);
+    swizzle_atlas_rgba8((u8 *)s_cartola_tex.data, pixels, CARTOLA_ATLAS_EDGE, CARTOLA_ATLAS_EDGE);
+    C3D_TexFlush(&s_cartola_tex);
+    C3D_TexSetFilter(&s_cartola_tex, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&s_cartola_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    for (unsigned i = 0; i < 4; i++) {
+        float left = (i % 2) * .5f, top = 1.0f - (i / 2) * .5f;
+        s_cartola_sub[i] = (Tex3DS_SubTexture){
+            .width = CARTOLA_EDGE, .height = CARTOLA_EDGE,
+            .left = left, .right = left + .5f, .top = top, .bottom = top - .5f,
+        };
+    }
+    s_cartola_ready = 1;
+}
+
+static void draw_cartola_layer(int layer, float x, float y, float side, float z)
+{
+    C2D_Image image = {&s_cartola_tex, &s_cartola_sub[layer]};
+    float scale = side / CARTOLA_EDGE;
+    C2D_DrawImageAt(image, x, y, z, NULL, scale, scale);
+}
+
+static void draw_cartola(float cx, float cy, float side, unsigned now, int animated)
+{
+    float x = cx - side / 2, y = cy - side / 2;
+    float strength = animated ? s_cartola_energy : 0;
+    if (strength < .035f) {
+        draw_cartola_layer(CARTOLA_IDLE, x, y, side, s_z);
+        return;
+    }
+    float phase = (float)((now - s_cartola_started) % 360u) / 360.0f;
+    float jump = sinf(phase * 3.14159265f) * strength;
+    float sway = sinf(phase * 6.28318531f) * strength;
+    draw_cartola_layer(CARTOLA_HEAD, x, y, side, s_z);
+    draw_cartola_layer(CARTOLA_HAT, x - side * .012f * sway, y - side * .135f * jump, side, s_z + .01f);
+    draw_cartola_layer(CARTOLA_GLASSES, x + side * .025f * sway, y - side * .036f * jump, side, s_z + .02f);
+}
+
 static void draw_avatar_full(float cx, float cy, float h, unsigned now_ms, int thinking)
 {
     float t = (float)(now_ms%600000u) * 0.001f;
@@ -1306,7 +1404,11 @@ static void draw_avatar_badge(float cx, float cy, float r, unsigned now_ms)
 // wave: right arm waves hello (idle); thinking: bouncy + soft blue halo.
 static void draw_jolly(float cx, float cy, float h, unsigned now_ms, int thinking, int wave)
 {
-    if (s_avatar_on) {
+    if (s_mascot == UI_MASCOT_CARTOLA && s_cartola_ready) {
+        draw_cartola(cx, cy, h * 1.12f, now_ms, 1);
+        return;
+    }
+    if (s_avatar_on && s_mascot != UI_MASCOT_DEFAULT && s_mascot != UI_MASCOT_CARTOLA) {
         draw_avatar_full(cx, cy, h, now_ms, thinking);
         return;
     }
@@ -1387,7 +1489,11 @@ static void draw_jolly(float cx, float cy, float h, unsigned now_ms, int thinkin
 // Round header avatar: Jolly's face badge (fur ball + face).
 static void draw_jolly_face(float cx, float cy, float r, unsigned now_ms)
 {
-    if (s_avatar_on && s_avatar_badge_on) {
+    if (s_mascot == UI_MASCOT_CARTOLA && s_cartola_ready) {
+        draw_cartola(cx, cy, r * 2.15f, now_ms, 0);
+        return;
+    }
+    if (s_avatar_on && s_avatar_badge_on && s_mascot != UI_MASCOT_DEFAULT && s_mascot != UI_MASCOT_CARTOLA) {
         draw_avatar_badge(cx, cy, r, now_ms);
         return;
     }
@@ -1421,16 +1527,20 @@ static void draw_jolly_face(float cx, float cy, float r, unsigned now_ms)
 static const char *status_pill_label(const ui_state_t *st)
 {
     if (st->recording)
-        return "Listening";
+        return tr("Listening");
     if (st->signin_active)
-        return "Sign in";
+        return tr("Sign in");
+    if (st->speaking)
+        return tr("Speaking");
+    if (st->loading_audio)
+        return tr("Fetching voice");
     if (st->connected && st->status == MUSE_STATUS_THINKING)
-        return "Thinking";
+        return tr("Thinking");
     if (st->connected)
-        return "Online";
+        return tr("Online");
     if (st->status == MUSE_STATUS_CONNECTING || st->status == MUSE_STATUS_SIGNING_IN)
-        return "Connecting";
-    return "Offline";
+        return tr("Connecting");
+    return tr("Offline");
 }
 
 static float status_pill_width(const ui_state_t *st)
@@ -1472,28 +1582,28 @@ static void draw_status_pill(const ui_state_t *st, unsigned now_ms)
 static const char *status_subtitle(const ui_state_t *st)
 {
     if (st->recording)
-        return "listening\xE2\x80\xA6";
+        return tr("listening\xE2\x80\xA6");
     if (st->signin_active)
-        return "Waiting for sign-in\xE2\x80\xA6";
+        return tr("Waiting for sign-in\xE2\x80\xA6");
     if (st->connected && st->status == MUSE_STATUS_THINKING)
-        return "is responding\xE2\x80\xA6";
+        return tr("is responding\xE2\x80\xA6");
     if (st->connected)
-        return "online";
+        return tr("online");
     if (st->status == MUSE_STATUS_CONNECTING || st->status == MUSE_STATUS_SIGNING_IN)
-        return "connecting\xE2\x80\xA6";
-    return "offline";
+        return tr("connecting\xE2\x80\xA6");
+    return tr("offline");
 }
 
 static const char *side_subtitle(const ui_state_t *st)
 {
     if (st->recording)
-        return "listening\xE2\x80\xA6";
+        return tr("listening\xE2\x80\xA6");
     if (st->signin_active)
-        return "side chat";
+        return tr("side chat");
     if (st->connected && st->status == MUSE_STATUS_THINKING)
-        return "is responding\xE2\x80\xA6";
+        return tr("is responding\xE2\x80\xA6");
     if (st->connected)
-        return "side chat";
+        return tr("side chat");
     return status_subtitle(st);
 }
 
@@ -1577,7 +1687,7 @@ static void draw_top_header(const ui_state_t *st, unsigned now_ms)
         max_tw = card_max - 60.0f;
     }
     char title_buf[128];
-    const char *raw_title = side ? s_chat_title : "Muse";
+    const char *raw_title = side ? s_chat_title : (st->assistant[0] ? st->assistant : "Muse");
     float mw = fit_text(F_HEAD, raw_title, max_tw, title_buf, sizeof(title_buf));
     float sw = text_w(F_SMALL, sub);
     u32 sub_col = (side && st->connected) ? COL_ACCENT_DEEP : COL_DIM;
@@ -1616,7 +1726,7 @@ static void draw_top_header(const ui_state_t *st, unsigned now_ms)
 }
 
 static const char *setup_titles[] = {"Pair with Muse","Connect over LAN","Use SD card"};
-static const char *setup_hints[] = {"Muse app + Linux helper","Encrypted session transfer","Read a file from /muse/"};
+static const char *setup_hints[] = {"Muse app + Linux helper","Encrypted session transfer","Read a file from /paises-muse/"};
 
 static void setup_qr(const setup_view *v)
 {
@@ -1645,8 +1755,8 @@ static void setup_qr(const setup_view *v)
         }
     }
     float mid=ui_portrait()?120:302, y=ui_portrait()?238:47;
-    text_centered(F_HEAD,mid,y,COL_INK,1,"Scan in helper");
-    text_centered(F_SMALL,mid,y+29,COL_DIM,1,"Or enter this IP and key");
+    text_centered(F_HEAD,mid,y,COL_INK,1,tr("Scan in helper"));
+    text_centered(F_SMALL,mid,y+29,COL_DIM,1,tr("Or enter this IP and key"));
     text_centered(F_BOLD,mid,y+50,COL_ACCENT_DEEP,1,v->ip);
     char part[17];
     for (int i=0;i<2;i++) {
@@ -1654,7 +1764,7 @@ static void setup_qr(const setup_view *v)
         text_centered(F_BOLD,mid,y+76+i*18,COL_INK,1,part);
     }
     char timeout[48];
-    snprintf(timeout,sizeof timeout,"Private   •   %u:%02u left",v->seconds/60,v->seconds%60);
+    snprintf(timeout,sizeof timeout,tr("Private   •   %u:%02u left"),v->seconds/60,v->seconds%60);
     text_centered(F_SMALL,mid,y+127,COL_DIM,1,timeout);
 }
 
@@ -1664,29 +1774,29 @@ static void draw_top_signin(const ui_state_t *st,unsigned now_ms)
     const setup_view *v=&st->setup;
     float x=top_w()/2, y=ui_portrait()?158:94;
     if (v->screen==SETUP_CONFIRM) {
-        text_centered(F_HEAD,x,y,COL_INK,1,"Check both screens");
+        text_centered(F_HEAD,x,y,COL_INK,1,tr("Check both screens"));
         text_centered(F_TITLE,x,y+33,COL_ACCENT_DEEP,1,v->code);
-        text_centered(F_BODY,x,y+76,COL_TEXT,1,"Do the six digits match?");
+        text_centered(F_BODY,x,y+76,COL_TEXT,1,tr("Do the six digits match?"));
         char countdown[40];
-        snprintf(countdown,sizeof countdown,"Expires in %u seconds",v->seconds);
+        snprintf(countdown,sizeof countdown,tr("Expires in %u seconds"),v->seconds);
         text_centered(F_SMALL,x,y+103,COL_DIM,1,countdown);
         return;
     }
     if (v->screen==SETUP_CARD) {
-        text_centered(F_HEAD,x,y,COL_INK,1,"SD card setup");
-        text_centered(F_BODY,x,y+32,COL_DIM,1,"Save your session value in");
-        text_centered(F_BOLD,x,y+57,COL_ACCENT_DEEP,1,"/muse/once.txt");
-        text_centered(F_SMALL,x,y+80,COL_DIM,1,"Use cookie.txt to stay signed in.");
+        text_centered(F_HEAD,x,y,COL_INK,1,tr("SD card setup"));
+        text_centered(F_BODY,x,y+32,COL_DIM,1,tr("Save your session value in"));
+        text_centered(F_BOLD,x,y+57,COL_ACCENT_DEEP,1,"/paises-muse/once.txt");
+        text_centered(F_SMALL,x,y+80,COL_DIM,1,tr("Use cookie.txt to stay signed in."));
     } else {
-        text_centered(F_TITLE,x,y,COL_INK,1,"Welcome to Muse");
+        text_centered(F_TITLE,x,y,COL_INK,1,tr("Welcome to Muse"));
         const char *desc[][2]={
             {"Approve in the Muse app","using a Linux Bluetooth helper."},
             {"Send your session securely","from the companion on Wi-Fi."},
             {"Load a saved Muse session","from your SD card."}
         };
-        text_centered(F_BODY,x,y+41,COL_TEXT,1,desc[v->option][0]);
-        text_centered(F_BODY,x,y+62,COL_TEXT,1,desc[v->option][1]);
-        if (!*st->error) text_centered(F_SMALL,x,y+99,COL_DIM,1,"Choose a method below");
+        text_centered(F_BODY,x,y+41,COL_TEXT,1,tr(desc[v->option][0]));
+        text_centered(F_BODY,x,y+62,COL_TEXT,1,tr(desc[v->option][1]));
+        if (!*st->error) text_centered(F_SMALL,x,y+99,COL_DIM,1,tr("Choose a method below"));
     }
     if (*st->error) {
         char line[128];
@@ -1701,44 +1811,44 @@ static void draw_setup_menu(const setup_view *v)
 {
     float w=bot_w(), x=w/2, y=setup_y();
     if (v->screen==SETUP_MENU) {
-        text_draw(F_HEAD,16,y+7,COL_INK,1,"Sign in");
+        text_draw(F_HEAD,16,y+7,COL_INK,1,tr("Sign in"));
         for (int i=0;i<3;i++) {
             float top=y+38+i*57;
             int selected=v->option==i;
             rrect(12,top,w-24,51,12,selected ? COL_ACCENT_DEEP : COL_SURFACE);
-            text_draw(F_BOLD,26,top+7,selected?COL_SURFACE:COL_INK,1,setup_titles[i]);
-            text_draw(F_SMALL,26,top+27,selected?COL_SURFACE:COL_DIM,1,setup_hints[i]);
+            text_draw(F_BOLD,26,top+7,selected?COL_SURFACE:COL_INK,1,tr(setup_titles[i]));
+            text_draw(F_SMALL,26,top+27,selected?COL_SURFACE:COL_DIM,1,tr(setup_hints[i]));
             text_draw(F_HEAD,w-40,top+14,selected?COL_SURFACE:COL_ACCENT_DEEP,1,"→");
         }
-        text_centered(F_SMALL,x,y+217,COL_DIM,1,"Tap a method or press A");
+        text_centered(F_SMALL,x,y+217,COL_DIM,1,tr("Tap a method or press A"));
         return;
     }
-    text_centered(F_HEAD,x,y+13,COL_INK,1,setup_titles[v->option]);
+    text_centered(F_HEAD,x,y+13,COL_INK,1,tr(setup_titles[v->option]));
     if (v->screen==SETUP_WAIT) {
         const char *steps[2][4]={
             {"Run companion.py pair on Linux.","Approve in Muse > Devices.","Scan above with the helper","or enter the IP and key."},
             {"Open companion.html or run","companion.py lan on your device.","Scan or enter the IP and key.","Send your own session value."}
         };
         for (int i=0;i<4;i++)
-            text_centered(F_BOLD,x,y+50+i*23,COL_TEXT,1,steps[v->option][i]);
-        text_centered(F_SMALL,x,y+156,COL_DIM,1,"Use the same private Wi-Fi.");
+            text_centered(F_BOLD,x,y+50+i*23,COL_TEXT,1,tr(steps[v->option][i]));
+        text_centered(F_SMALL,x,y+156,COL_DIM,1,tr("Use the same private Wi-Fi."));
     } else {
         int card=v->screen==SETUP_CARD;
         int lan=v->option==SETUP_LAN;
-        text_centered(F_BODY,x,y+51,COL_TEXT,1,card?"Keep the SD card private.":
-                      lan?"Choose how long to sign in.":"Save pairing on this SD card?");
-        text_centered(F_SMALL,x,y+75,COL_DIM,1,card?"Check the file before continuing.":
-                      "Only accept if the codes match.");
+        text_centered(F_BODY,x,y+51,COL_TEXT,1,card?tr("Keep the SD card private."):
+                      lan?tr("Choose how long to sign in."):tr("Save pairing on this SD card?"));
+        text_centered(F_SMALL,x,y+75,COL_DIM,1,card?tr("Check the file before continuing."):
+                      tr("Only accept if the codes match."));
         rrect(16,y+102,w-32,37,12,COL_ACCENT_DEEP);
-        text_centered(F_BOLD,x,y+112,COL_SURFACE,1,card?"A   Check SD card":
-                      lan?"A   This launch only":"A   Save and connect");
+        text_centered(F_BOLD,x,y+112,COL_SURFACE,1,card?tr("A   Check SD card"):
+                      lan?tr("A   This launch only"):tr("A   Save and connect"));
         if (lan) {
             rrect(16,y+146,w-32,34,12,COL_SURFACE);
-            text_centered(F_BOLD,x,y+154,COL_ACCENT_DEEP,1,"X   Save on SD card");
+            text_centered(F_BOLD,x,y+154,COL_ACCENT_DEEP,1,tr("X   Save on SD card"));
         }
     }
     rrect(16,y+189,w-32,36,12,COL_SURFACE2);
-    text_centered(F_BOLD,x,y+198,COL_INK,1,"B   Back");
+    text_centered(F_BOLD,x,y+198,COL_INK,1,tr("B   Back"));
 }
 
 // Return a menu index or an action. Ignore touches outside a rendered target.
@@ -1761,13 +1871,13 @@ int ui_setup_tap(const setup_view *v,int px,int py)
 static void draw_top_home(const ui_state_t *st, unsigned now_ms)
 {
     int thinking = st->connected && (st->status == MUSE_STATUS_THINKING || s_chat_loading);
-    int active = thinking || st->recording;
+    int active = thinking || st->recording || st->speaking;
     int pt = ui_portrait();
     float cx = top_w() / 2;
     // Portrait has the full 400 px height: bigger Jolly, text block below it.
     draw_jolly(cx, pt ? 208.0f : 121.0f, pt ? 100.0f : 74.0f, now_ms, active, !active);
 
-    text_centered(F_TITLE, cx, pt ? 272.0f : 164.0f, COL_TEXT, 1.0f, "Muse");
+    text_centered(F_TITLE, cx, pt ? 272.0f : 164.0f, COL_TEXT, 1.0f, st->assistant[0] ? st->assistant : "Muse");
 
     if (st->error[0] && !st->connected) {
         char lines[MAX_WRAP][WRAP_LINE_BYTES];
@@ -1778,25 +1888,25 @@ static void draw_top_home(const ui_state_t *st, unsigned now_ms)
             y += font_lh(F_BODY) + 1;
         }
     } else {
-        text_centered(F_SMALL, cx, pt ? 310.0f : 196.0f, COL_DIM, 1.0f, "for Nintendo 3DS");
+        text_centered(F_SMALL, cx, pt ? 310.0f : 196.0f, COL_DIM, 1.0f, tr("for Nintendo 3DS"));
 
         const char *hint = NULL;
         char hint_buf[96];
         if (st->recording)
-            hint = "Release to send  \xE2\x80\xA2  up to 15 s";
+            hint = tr("Release to send  \xE2\x80\xA2  up to 30 s");
         else if (st->connected && !thinking)
-            hint = pt ? (st->autorotate ? "Hold L/R to talk  \xE2\x80\xA2  Auto-rotate"
-                                        : "Hold L/R to talk  \xE2\x80\xA2  SELECT rotates")
-                      : (st->autorotate ? "Press A to type  \xE2\x80\xA2  Hold L/R to talk  \xE2\x80\xA2  Auto-rotate"
-                                        : "Press A to type  \xE2\x80\xA2  Hold L/R to talk  \xE2\x80\xA2  SELECT rotates");
+            hint = pt ? (st->autorotate ? tr("Hold L/R to talk  \xE2\x80\xA2  Auto-rotate")
+                                        : tr("Hold L/R to talk  \xE2\x80\xA2  SELECT rotates"))
+                      : (st->autorotate ? tr("Press A to type  \xE2\x80\xA2  Hold L/R to talk  \xE2\x80\xA2  Auto-rotate")
+                                        : tr("Press A to type  \xE2\x80\xA2  Hold L/R to talk  \xE2\x80\xA2  SELECT rotates"));
         else if (!st->connected && st->status == MUSE_STATUS_CONNECTING) {
-            fit_text(F_SMALL, st->detail[0] ? st->detail : "Hang tight, this takes a few seconds",
+            fit_text(F_SMALL, st->detail[0] ? st->detail : tr("Hang tight, this takes a few seconds"),
                      top_w() - 40.0f, hint_buf, sizeof(hint_buf));
             hint = hint_buf;
         } else if (!st->connected && st->have_cookie)
-            hint = "Press X to reconnect";
+            hint = tr("X reconnect");
         else if (!st->connected)
-            hint = "Press A to sign in";
+            hint = tr("Press A to sign in");
         if (hint)
             text_centered(F_SMALL, cx, pt ? 336.0f : 216.0f, COL_DIM2, 1.0f, hint);
     }
@@ -1822,6 +1932,116 @@ static void apply_view(int screen_w, int screen_h)
     }
 }
 
+static u32 charm_background(int background)
+{
+    switch (background) {
+    case 1: return C2D_Color32(222, 238, 252, 255);
+    case 2: return C2D_Color32(237, 224, 246, 255);
+    default: return C2D_Color32(224, 241, 232, 255);
+    }
+}
+
+static void draw_charm_top(const ui_state_t *st, unsigned now)
+{
+    float w = top_w(), h = top_h(), mid = w / 2;
+    vgradient(0, 0, w, h, COL_WHITE, charm_background(st->background));
+    draw_status_pill(st, now);
+    draw_battery(st);
+    float y = h * .48f;
+    float size = ui_portrait() ? 156.0f : 126.0f;
+    float motion = st->speaking && st->mascot != UI_MASCOT_CARTOLA ?
+                   13.0f * sqrtf(st->speech_level) : 0;
+    u32 accent = st->recording ? COL_RED : COL_ACCENT_DEEP;
+    circle(mid, y, size * .56f + motion * .23f, col_a(accent, 34));
+    circle(mid, y, size * .51f, col_a(COL_WHITE, 170));
+    draw_jolly(mid, y - motion * .35f, size + motion, now,
+               st->recording || st->speaking || st->status == MUSE_STATUS_THINKING,
+               !st->recording && !st->speaking);
+    char name[64];
+    fit_text(F_HEAD, st->assistant[0] ? st->assistant : "Muse", w - 24, name, sizeof name);
+    text_centered(F_HEAD, mid, h * .80f, COL_INK, 1, name);
+}
+
+static float settings_row_y(void) { return ui_portrait() ? 47.0f : 35.0f; }
+static float settings_pitch(void) { return ui_portrait() ? 24.0f : 17.0f; }
+
+static void draw_settings(const ui_state_t *st, unsigned now)
+{
+    char volume[16];
+    snprintf(volume, sizeof volume, "%d%%", st->volume);
+    const char *labels[] = {"Mode", "Language", "Volume", "Captions", "Mascot",
+                            "Assistant name", "Background", "Talk buttons", "Sync Muse avatar", "Disconnect account"};
+    const char *modes[] = {"Conversation", "Charm", "Continuous"};
+    const char *colors[] = {"Mint", "Blue", "Lilac"};
+    const char *buttons[] = {"L / R", "L", "R"};
+    const char *mascots[] = {"Muse account", "SD card", "Default", "Pixel top hat"};
+    const char *values[] = {tr(modes[st->mode]), st->english ? "English" : "Português (BR)", volume,
+        tr(st->captions ? "On" : "Off"), tr(mascots[st->mascot]),
+        st->assistant[0] ? st->assistant : "Muse", tr(colors[st->background]), buttons[st->talk_keys], "", ""};
+    float w = bot_w(), pitch = settings_pitch();
+    text_draw(F_HEAD, 12, 8, COL_INK, 1, tr("Settings"));
+    for (int i = 0; i < UI_SETTING_COUNT; i++) {
+        float y = settings_row_y() + i * pitch;
+        if (i == st->setting_row) rrect(8, y, w - 16, pitch, 5, COL_SURFACE2);
+        char value[64];
+        fit_text(F_SMALL, values[i], w * .43f, value, sizeof value);
+        const char *label = i == UI_SETTING_LOGOUT && st->confirm_logout ?
+                            "Confirm disconnect" : labels[i];
+        text_draw(F_SMALL, 14, y + 2, COL_INK, 1, tr(label));
+        text_draw(F_SMALL, w - 14 - text_w(F_SMALL, value), y + 2, COL_ACCENT_DEEP, 1, value);
+    }
+    const char *footer = (s_toast[0] && (int32_t)(s_toast_until - now) > 0) ?
+                         s_toast : tr("A change   B back");
+    text_centered(F_SMALL, w / 2, bot_h() - 24, COL_DIM, 1, footer);
+}
+
+static float charm_talk_top(void) { return bot_h() * .43f; }
+static float charm_nav_top(void) { return bot_h() - 53.0f; }
+
+static void draw_charm_bottom(const ui_state_t *st, unsigned now)
+{
+    float w = bot_w(), mid = w / 2;
+    float y = charm_talk_top();
+    if (st->captions && (s_stream_len || s_hist_n)) {
+        const char *caption = s_stream_len ? s_stream : s_hist[s_hist_n - 1];
+        char lines[4][WRAP_LINE_BYTES];
+        int count = wrap_text(F_SMALL, caption, w - 35, lines, 4);
+        for (int i = 0; i < count; i++)
+            text_centered(F_SMALL, mid, 16 + i * 15, COL_INK, 1, lines[i]);
+    } else {
+        const char *mode = st->mode == UI_CONTINUOUS ? "Continuous" : "Charm";
+        text_centered(F_BOLD, mid, 22, COL_DIM, 1, tr(mode));
+        const char *hint = st->connected ?
+            (st->mode == UI_CONTINUOUS ? (st->continuous ? "A stops continuous mode" : "A starts continuous mode") : "Hold L or R") :
+            "X reconnect";
+        if (st->mode == UI_CHARM && st->connected && st->talk_keys)
+            hint = st->talk_keys == 1 ? "Hold L" : "Hold R";
+        text_centered(F_SMALL, mid, 46, COL_DIM, 1, tr(hint));
+    }
+    if (st->error[0] && !st->connected) {
+        char line[96];
+        fit_text(F_SMALL, st->error, w - 28, line, sizeof line);
+        text_centered(F_SMALL, mid, y - 17, COL_RED, 1, line);
+    }
+    u32 fill = st->recording ? C2D_Color32(166, 42, 61, 255) :
+               st->connected ? COL_ACCENT_DEEP : COL_DIM;
+    rrect(14, y, w - 28, 55, 18, fill);
+    const char *action = st->recording ? (st->continuous ? "Microphone on" : "Release to send") :
+                         st->speaking || st->loading_audio ? "Stop reply" : "Hold to talk";
+    text_centered(F_BOLD, mid, y + 17, COL_WHITE, 1, tr(action));
+    if (st->recording) {
+        float bar = fminf(1.0f, st->record_level * 3.0f) * (w - 80);
+        if (bar > 1) rrect(40, y + 39, bar, 3, 1, COL_WHITE);
+    }
+    float bottom = charm_nav_top();
+    rrect(14, bottom, mid - 20, 36, 11, COL_SURFACE2);
+    rrect(mid + 6, bottom, mid - 20, 36, 11, COL_SURFACE2);
+    text_centered(F_SMALL, (mid + 8) / 2, bottom + 10, COL_INK, 1, tr("Chats"));
+    text_centered(F_SMALL, mid + (mid - 8) / 2, bottom + 10, COL_INK, 1, tr("Settings"));
+    if (s_toast[0] && (int32_t)(s_toast_until - now) > 0)
+        text_centered(F_SMALL, mid, bottom - 19, COL_INK, 1, s_toast);
+}
+
 static void draw_top(const ui_state_t *st, unsigned now_ms)
 {
     C2D_TargetClear(s_top, COL_BG_TOP2);
@@ -1829,9 +2049,13 @@ static void draw_top(const ui_state_t *st, unsigned now_ms)
     apply_view(TOP_W, TOP_H);
     vgradient(0, 0, top_w(), top_h(), COL_BG_TOP, COL_BG_TOP2);
 
-    if (reading[0] && !st->signin_active) { draw_reader(); return; }
+    if (reading[0] && !st->signin_active && !st->settings) { draw_reader(); return; }
     if (st->signin_active && st->setup.screen==SETUP_WAIT) { setup_qr(&st->setup); return; }
     setup_qr(NULL); // Discard cached modules and key as soon as setup closes.
+    if (st->settings || (!st->signin_active && st->mode != UI_CONVERSATION)) {
+        draw_charm_top(st, now_ms);
+        return;
+    }
     draw_top_header(st, now_ms);
     draw_battery(st);
     if (st->signin_active)
@@ -1953,8 +2177,8 @@ static void draw_recording_bubble(float top, unsigned now_ms)
     circle(x + 16, top + h / 2, 7.0f, col_a(COL_RED, (u8)(45 + 55 * pulse)));
     circle(x + 16, top + h / 2, 4.0f, COL_RED);
 
-    text_draw(F_BOLD, x + 27, top + (h - font_lh(F_BOLD)) / 2 + 0.5f, COL_TEXT, 1.0f, "Listening");
-    float dx = x + 27 + text_w(F_BOLD, "Listening") + 4;
+    text_draw(F_BOLD, x + 27, top + (h - font_lh(F_BOLD)) / 2 + 0.5f, COL_TEXT, 1.0f, tr("Listening"));
+    float dx = x + 27 + text_w(F_BOLD, tr("Listening")) + 4;
     for (int i = 0; i < 3; i++) {
         float ph = sinf((float)(now_ms%600000u) / 200.0f - i * 0.8f);
         u8 al = (u8)(80 + 150 * (ph * 0.5f + 0.5f));
@@ -1993,10 +2217,10 @@ typedef struct { input_chip_t chats, talk; int have_chats, have_talk; } input_ch
 static void input_chip_layout(input_chips_t *c)
 {
     float px = INPUT_PAD_X, pw = bot_w() - INPUT_PAD_X * 2.0f;
-    float text_end = px + 34.0f + text_w(F_BODY, "Message");
+    float text_end = px + 34.0f + text_w(F_BODY, tr("Message"));
     float right = px + pw - 8.0f;
-    float wc = text_w(F_SMALL, "B chats") + 14.0f;
-    float wt = text_w(F_SMALL, "L/R talk") + 14.0f;
+    float wc = text_w(F_SMALL, tr("B chats")) + 14.0f;
+    float wt = text_w(F_SMALL, tr("L/R talk")) + 14.0f;
     c->have_chats = c->have_talk = 0;
     c->talk.x = right - wt;
     c->talk.w = wt;
@@ -2030,23 +2254,23 @@ static void draw_input_bar(const ui_state_t *st, unsigned now_ms)
         circle(px + 17, py + ph / 2, 7.5f, col_a(COL_RED, (u8)(50 + 50 * pulse)));
         circle(px + 17, py + ph / 2, 4.2f, COL_RED);
         text_draw(F_BODY, px + 34, py + (ph - font_lh(F_BODY)) / 2, COL_TEXT, 1.0f,
-                  "Listening\xE2\x80\xA6");
-        float rw = text_w(F_SMALL, "B cancels");
+                  tr("Listening\xE2\x80\xA6"));
+        float rw = text_w(F_SMALL, tr("B cancels"));
         text_draw(F_SMALL, px + pw - rw - 12, py + (ph - font_lh(F_SMALL)) / 2, COL_DIM, 1.0f,
-                  "B cancels");
+                  tr("B cancels"));
         return;
     }
 
     const char *hint;
     u32 hint_col;
     if (st->signin_active) {
-        hint = "Check SD card";
+        hint = tr("Check SD card");
         hint_col = COL_DIM;
     } else if (!st->connected) {
-        hint = st->have_cookie ? "Offline \xE2\x80\x94 X to reconnect" : "Press A to sign in";
+        hint = st->have_cookie ? tr("Offline \xE2\x80\x94 X to reconnect") : tr("Press A to sign in");
         hint_col = COL_DIM;
     } else {
-        hint = "Message"; // placeholder, like the app's input pill
+        hint = tr("Message"); // placeholder, like the app's input pill
         hint_col = COL_DIM2;
     }
 
@@ -2065,14 +2289,14 @@ static void draw_input_bar(const ui_state_t *st, unsigned now_ms)
             rrect(ch.chats.x, cy, ch.chats.w, 22.0f, 11.0f, act ? COL_ACCENT : COL_SURFACE2);
             text_centered(F_SMALL, ch.chats.x + ch.chats.w / 2.0f,
                           cy + (22.0f - font_lh(F_SMALL)) / 2.0f,
-                          act ? COL_WHITE : COL_DIM, 1.0f, "B chats");
+                          act ? COL_WHITE : COL_DIM, 1.0f, tr("B chats"));
         }
         if (ch.have_talk) {
             int act = s_touch_talk;
             rrect(ch.talk.x, cy, ch.talk.w, 22.0f, 11.0f, act ? COL_ACCENT : COL_SURFACE2);
             text_centered(F_SMALL, ch.talk.x + ch.talk.w / 2.0f,
                           cy + (22.0f - font_lh(F_SMALL)) / 2.0f,
-                          act ? COL_WHITE : COL_DIM, 1.0f, "L/R talk");
+                          act ? COL_WHITE : COL_DIM, 1.0f, tr("L/R talk"));
         }
     }
 }
@@ -2094,7 +2318,7 @@ static void draw_newest_chip(unsigned now_ms)
     float x = bot_w() - w - 10, y = 8;
     soft_shadow(x, y, w, h, 11);
     rrect(x, y, w, h, 11, COL_SURFACE);
-    text_centered(F_BOLD, x + w / 2, y + (h - font_lh(F_BOLD)) / 2 + 0.5f, COL_TEXT, 1.0f, "Newest \xE2\x96\xBC");
+    text_centered(F_BOLD, x + w / 2, y + (h - font_lh(F_BOLD)) / 2 + 0.5f, COL_TEXT, 1.0f, tr("Newest \xE2\x96\xBC"));
 }
 
 // Floating pill at the top-left of the chat naming the active side chat.
@@ -2105,7 +2329,7 @@ static void draw_side_chip(void)
         pill_max = 64.0f;
     float max_tw = pill_max - 30.0f;
     char buf[128];
-    const char *raw = s_chat_is_new ? "New side chat" : s_chat_title;
+    const char *raw = s_chat_is_new ? tr("New side chat") : s_chat_title;
     float tw = fit_text(F_BOLD, raw, max_tw, buf, sizeof(buf));
     float w = tw + 30.0f, h = 22.0f;
     float x = 10.0f, y = 8.0f;
@@ -2127,28 +2351,28 @@ static void draw_empty_state(const ui_state_t *st, unsigned now_ms)
     char sub_buf[96];
     u32 sub_col = COL_DIM2;
     if (st->signin_active) {
-        title = "Waiting for sign-in";
-        sub = "Press A after copying the file";
+        title = tr("Waiting for sign-in");
+        sub = tr("Press A after copying the file");
     } else if (st->connected && s_chat_loading) {
-        title = "Loading chat";
-        sub = "Fetching the conversation\xE2\x80\xA6";
+        title = tr("Loading chat");
+        sub = tr("Fetching the conversation\xE2\x80\xA6");
     } else if (st->connected && s_chat_is_new) {
-        title = "New side chat";
-        sub = "Type a message to start it";
+        title = tr("New side chat");
+        sub = tr("Type a message to start it");
     } else if (st->connected) {
-        title = "Say hi to Muse";
-        sub = "Press A to type, hold L/R to talk";
+        title = tr("Say hi to Muse");
+        sub = tr("Press A to type, hold L/R to talk");
     } else if (st->status == MUSE_STATUS_CONNECTING) {
-        title = "Connecting";
-        fit_text(F_SMALL, st->detail[0] ? st->detail : "Hang tight, this takes a few seconds",
+        title = tr("Connecting");
+        fit_text(F_SMALL, st->detail[0] ? st->detail : tr("Hang tight, this takes a few seconds"),
                  bot_w() - 30.0f, sub_buf, sizeof(sub_buf));
         sub = sub_buf;
     } else if (st->error[0]) {
-        title = "Offline";
-        sub = "Check the message on the top screen";
+        title = tr("Offline");
+        sub = tr("Check the message on the top screen");
     } else {
-        title = "Offline";
-        sub = st->have_cookie ? "Press X to reconnect" : "Press A to sign in";
+        title = tr("Offline");
+        sub = st->have_cookie ? tr("X reconnect") : tr("Press A to sign in");
     }
     text_centered(F_HEAD, cx, pt ? 154.0f : 122.0f, COL_TEXT, 1.0f, title);
     text_centered(F_SMALL, cx, pt ? 184.0f : 152.0f, sub_col, 1.0f, sub);
@@ -2198,28 +2422,28 @@ static void draw_chat_row(const ui_chat_item_t *it, float x, float y, float w, i
         circle(bcx, bcy, 10.0f, COL_ACCENT);
         float pw = text_w(F_BOLD, "+");
         text_draw(F_BOLD, bcx - pw / 2, bcy - font_lh(F_BOLD) / 2 + 0.5f, COL_WHITE, 1.0f, "+");
-        label = it->title[0] ? it->title : "New side chat";
+        label = it->title[0] ? it->title : tr("New side chat");
         font = F_BOLD;
         tcol = COL_ACCENT_DEEP;
     } else if (it->is_main) {
         circle(bcx, bcy, 10.0f, COL_SURFACE2);
         float pw = text_w(F_BOLD, "M");
         text_draw(F_BOLD, bcx - pw / 2, bcy - font_lh(F_BOLD) / 2 + 0.5f, COL_TEXT, 1.0f, "M");
-        label = it->title[0] ? it->title : "Main chat";
+        label = it->title[0] ? it->title : tr("Main chat");
         font = F_BODY;
     } else {
         circle(bcx, bcy, 10.0f, COL_USER);
         // little speech-bubble glyph
         rrect(bcx - 5.0f, bcy - 4.5f, 10.0f, 7.5f, 3.0f, COL_ACCENT_DEEP);
         circle(bcx - 3.0f, bcy + 3.4f, 1.8f, COL_ACCENT_DEEP);
-        label = it->title[0] ? it->title : "Side chat";
+        label = it->title[0] ? it->title : tr("Side chat");
         font = F_BODY;
     }
 
     float right_reserve = 8.0f;
     const char *tag = NULL;
     if (it->is_current) {
-        tag = "Current";
+        tag = tr("Current");
         right_reserve = text_w(F_SMALL, tag) + 12.0f;
     } else if (it->unread > 0) {
         right_reserve = 20.0f;
@@ -2282,13 +2506,13 @@ static void draw_chat_picker(void)
     // Opaque header/footer bars clip any rows scrolling underneath them.
     rect(0, 0, W, PICK_HEADER_H - 1.0f, COL_BG_BOT);
     rect(0, PICK_HEADER_H - 1.0f, W, 1.0f, COL_LINE);
-    text_draw(F_HEAD, 14.0f, (PICK_HEADER_H - font_lh(F_HEAD)) / 2.0f - 1.0f, COL_TEXT, 1.0f, "Chats");
+    text_draw(F_HEAD, 14.0f, (PICK_HEADER_H - font_lh(F_HEAD)) / 2.0f - 1.0f, COL_TEXT, 1.0f, tr("Chats"));
     const char *status = NULL;
     u32 status_col = COL_DIM2;
     if (s_chat_list_loading) {
-        status = "Updating\xE2\x80\xA6";
+        status = tr("Updating\xE2\x80\xA6");
     } else if (!s_chat_list_ok && s_chat_n > 0) {
-        status = "Couldn't refresh";
+        status = tr("Couldn't refresh");
         status_col = COL_ERROR;
     }
     if (status) {
@@ -2299,9 +2523,9 @@ static void draw_chat_picker(void)
     float fy = H - PICK_FOOTER_H;
     rect(0, fy, W, PICK_FOOTER_H, COL_BG_BOT);
     rect(0, fy, W, 1.0f, COL_LINE);
-    const char *hint = "A open  \xE2\x80\xA2  B back  \xE2\x80\xA2  Drag to scroll";
+    const char *hint = tr("A open  \xE2\x80\xA2  B back  \xE2\x80\xA2  Drag to scroll");
     if (text_w(F_SMALL, hint) > W - 16.0f)
-        hint = "A open  \xE2\x80\xA2  B back";
+        hint = tr("A open  \xE2\x80\xA2  B back");
     text_centered(F_SMALL, W / 2, fy + (PICK_FOOTER_H - font_lh(F_SMALL)) / 2.0f + 0.5f,
                   COL_DIM2, 1.0f, hint);
 
@@ -2309,13 +2533,13 @@ static void draw_chat_picker(void)
         float cy = list_y + view_h / 2.0f;
         if (s_chat_list_loading) {
             text_centered(F_BODY, W / 2, cy - font_lh(F_BODY) / 2.0f, COL_DIM, 1.0f,
-                          "Loading chats\xE2\x80\xA6");
+                          tr("Loading chats\xE2\x80\xA6"));
         } else if (!s_chat_list_ok) {
-            text_centered(F_BOLD, W / 2, cy - 16.0f, COL_ERROR, 1.0f, "Couldn't load chats");
+            text_centered(F_BOLD, W / 2, cy - 16.0f, COL_ERROR, 1.0f, tr("Couldn't load chats"));
             text_centered(F_SMALL, W / 2, cy + 6.0f, COL_DIM2, 1.0f,
-                          "Check your connection and try again");
+                          tr("Check your connection and try again"));
         } else {
-            text_centered(F_BODY, W / 2, cy - font_lh(F_BODY) / 2.0f, COL_DIM, 1.0f, "No chats yet");
+            text_centered(F_BODY, W / 2, cy - font_lh(F_BODY) / 2.0f, COL_DIM, 1.0f, tr("No chats yet"));
         }
     }
 }
@@ -2325,6 +2549,7 @@ static void draw_bottom(const ui_state_t *st, unsigned now_ms)
     C2D_TargetClear(s_bottom, COL_BG_BOT);
     C2D_SceneBegin(s_bottom);
     apply_view(BOT_W, BOT_H);
+    if (st->settings) { draw_settings(st, now_ms); return; }
     if (st->signin_active) { draw_setup_menu(&st->setup); return; }
     if (s_picker_open) {
         // Full-bottom sheet: draw only the picker so the chat underneath can't
@@ -2333,6 +2558,7 @@ static void draw_bottom(const ui_state_t *st, unsigned now_ms)
         return;
     }
     rect(0, 0, bot_w(), bot_h(), COL_BG_BOT);
+    if (st->mode != UI_CONVERSATION) { draw_charm_bottom(st, now_ms); return; }
 
     ui_layout();
 
@@ -2418,6 +2644,21 @@ void ui_draw(const ui_state_t *st, unsigned now_ms)
     }
     s_rec_level = st->record_level;
     s_rec_ms = st->record_ms;
+    s_english = st->english;
+    s_mode = st->mode;
+    s_stop_voice = st->speaking || st->loading_audio;
+    s_mascot = st->mascot;
+    if (s_mascot == UI_MASCOT_CARTOLA) {
+        cartola_prepare();
+        if (st->speaking && !s_was_speaking) s_cartola_started = now_ms;
+        s_was_speaking = st->speaking;
+        float target = st->speaking ? fminf(1.0f, 1.45f * sqrtf(st->speech_level)) : 0;
+        s_cartola_energy += (target - s_cartola_energy) * (target > s_cartola_energy ? .64f : .26f);
+    } else {
+        s_cartola_energy = 0;
+        s_was_speaking = 0;
+    }
+    s_settings = st->settings;
     s_ui_connected = st->connected ? 1 : 0;
     s_ui_recording = st->recording ? 1 : 0;
 
@@ -2575,8 +2816,29 @@ void ui_handle_touch(int down, int held, int up, int px, int py)
         v = (float)py;
     }
 
+    if (s_settings) {
+        float row = (v - settings_row_y()) / settings_pitch();
+        if (down && u >= 8 && u <= bot_w() - 8 && row >= 0 && row < UI_SETTING_COUNT)
+            s_setting_tap = (int)row;
+        return;
+    }
+
     if (s_picker_open) {
         picker_touch(down, held, up, u, v);
+        return;
+    }
+
+    if (s_mode != UI_CONVERSATION) {
+        if (up) s_touch_talk = 0;
+        if (down && u >= 14 && u <= bot_w() - 14) {
+            if (v >= charm_nav_top() && v < charm_nav_top() + 36) {
+                if (u < bot_w() / 2) s_chats_tap = 1;
+                else s_settings_tap = 1;
+            } else if (s_ui_connected && v >= charm_talk_top() && v < charm_talk_top() + 55) {
+                if (s_stop_voice) s_input_tap = 1;
+                else s_touch_talk = 1;
+            }
+        }
         return;
     }
 
@@ -2787,4 +3049,18 @@ int ui_chat_picker_input(unsigned keys_down, unsigned keys_held, unsigned now_ms
         return 1;
     }
     return consumed;
+}
+
+int ui_take_setting_tap(void)
+{
+    int row = s_setting_tap;
+    s_setting_tap = -1;
+    return row;
+}
+
+int ui_take_settings_tap(void)
+{
+    int tapped = s_settings_tap;
+    s_settings_tap = 0;
+    return tapped;
 }

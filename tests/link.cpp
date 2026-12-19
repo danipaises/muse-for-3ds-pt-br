@@ -65,7 +65,10 @@ int https_request(const char*host,const char*method,const char*path,const char*c
     return 0;
 }
 void http_response_free(http_response_t*) {}
-int http_url_encode(const char*,char*,size_t) { std::abort(); }
+int http_url_encode(const char *value, char *out, size_t cap) {
+    if (strcmp(value, "voice-reply")) std::abort();
+    return snprintf(out, cap, "%s", value);
+}
 int tls_connect(tls_t*,int,const char*) { std::abort(); }
 const char *tls_last_error(void) { return "stub"; }
 void tls_close(tls_t*) {}
@@ -76,7 +79,12 @@ int ws_send_ping(ws_t*) { std::abort(); }
 int ws_recv(ws_t*,uint8_t*,size_t,int ms) { if (ms != 3) std::abort(); return 0; }
 }
 static int failures, done_count, transcript_seen;
-static std::string final_text;
+static std::string final_text, received_audio;
+static int audio_calls;
+static void audio_reply(const uint8_t *data, size_t len) {
+    ++audio_calls;
+    received_audio = data ? std::string(reinterpret_cast<const char *>(data), len) : "";
+}
 static void check(const char *label,bool ok) {
     printf("%s %s\n",ok?"PASS":"FAIL",label);
     if(!ok) ++failures;
@@ -100,6 +108,7 @@ static Link* fresh() {
     g_link->subscribed=true;
     g_link->status=MUSE_STATUS_READY;
     g_link->session=new LocalSession(g_link->crypto);
+    g_cb = {};
     g_cb.on_reply_done=done;
     g_cb.on_log=log_cb;
     done_count=transcript_seen=0;
@@ -162,6 +171,26 @@ int main() {
     check("voice starts asynchronously",muse_send_voice(pcm,16000)==0 && l->voice_data);
     for (int i=0;i<20 && l->voice_data;i++) pump_upload(l);
     check("voice upload finishes",!l->voice_data && l->voice_offset==32044);
+    g_cb.on_reply_audio = audio_reply;
+    event(l,R"({"type":"event","event":"delta.message_done","payload":{"message_id":"voice-reply","display_text":"Olá"}})");
+    pump_reply_audio(l, net_now_ms());
+    answer(l, l->tts_stream, 404, "unavailable");
+    pump_reply_audio(l, net_now_ms());
+    answer(l, l->tts_stream, 200, "audio fixture");
+    check("voice turn delivers audio once after primary route returns 404",
+          audio_calls == 1 && received_audio == "audio fixture" && muse_can_send());
+
+    l=fresh();
+    g_cb.on_reply_audio = audio_reply;
+    muse_send_voice(pcm,16000);
+    while (l->voice_data) pump_upload(l);
+    event(l,R"({"type":"event","event":"message.assistant","payload":{"message_id":"voice-reply","display_text":"Olá"}})");
+    pump_reply_audio(l, net_now_ms());
+    auto stopped_audio = l->tts_stream;
+    muse_cancel_turn();
+    answer(l, stopped_audio, 200, "late audio");
+    check("cancelled download cannot play late audio", audio_calls == 1 && muse_can_send());
+
     l=fresh();
     // Nonempty flags simulate loaded state. All file operations are mocked.
     l->vm_id[0]=l->token[0]=l->notary[0]='x';

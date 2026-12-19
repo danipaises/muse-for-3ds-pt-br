@@ -11,6 +11,7 @@
 # Or from inside that shell:  ./build.sh
 
 set -u
+app=PaisesMuseCharm3DS
 
 if [ -f /etc/profile.d/devkit-env.sh ]; then
   . /etc/profile.d/devkit-env.sh
@@ -28,10 +29,10 @@ echo
 make "$@" || exit $?
 case " $* " in
   *" clean "*|*" art "*|*" tools "*) exit 0 ;;
-  *" cia "*) test -s muse.cia || exit 1 ;;
+  *" cia "*) test -s "$app.cia" || exit 1 ;;
 esac
-for f in muse.3dsx muse.elf muse.smdh; do
+for f in "$app.3dsx" "$app.elf" "$app.smdh"; do
   test -s "$f" || { echo "missing $f" >&2; exit 1; }
 done
-ls -la muse.3dsx muse.elf muse.smdh
-echo "Deploy with $DEVKITPRO/tools/bin/3dslink $(pwd)/muse.3dsx"
+ls -la "$app.3dsx" "$app.elf" "$app.smdh"
+echo "Deploy with $DEVKITPRO/tools/bin/3dslink $(pwd)/$app.3dsx"

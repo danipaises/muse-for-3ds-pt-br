@@ -14,7 +14,7 @@ TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
 #---------------------------------------------------------------------------------
-TARGET		:=	muse
+TARGET		:=	PaisesMuseCharm3DS
 BUILD		:=	build
 SOURCES		:=	source third_party/qrcode/src third_party/cjson third_party/mbedtls/library \
 			third_party/noise_core/src
@@ -25,9 +25,9 @@ GRAPHICS	:=	gfx
 GFXBUILD	:=	$(BUILD)
 #ROMFS		:=	romfs
 
-APP_TITLE	:=	Muse
-APP_DESCRIPTION	:=	Meta Muse on your 3DS
-APP_AUTHOR	:=	Bryan
+APP_TITLE	:=	Países Muse Charm 3DS
+APP_DESCRIPTION	:=	Assistente de voz para Nintendo 3DS
+APP_AUTHOR	:=	Dani Países / Bryan Hull
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -172,8 +172,9 @@ clean:
 # Launcher, the .cia installs to the home menu with an icon and a banner.
 #---------------------------------------------------------------------------------
 CIA_TOOLS	:=	$(CURDIR)/tools/bin
-MAKEROM		:=	$(CIA_TOOLS)/makerom.exe
-BANNERTOOL	:=	$(CIA_TOOLS)/bannertool.exe
+CIA_TOOL_EXT := $(if $(filter Linux,$(shell uname -s)),,.exe)
+MAKEROM        ?= $(CIA_TOOLS)/makerom$(CIA_TOOL_EXT)
+BANNERTOOL     ?= $(CIA_TOOLS)/bannertool$(CIA_TOOL_EXT)
 CIA_RSF		:=	$(CURDIR)/app.rsf
 CIA_SMDH	:=	$(BUILD)/cia.smdh
 CIA_BANNER	:=	$(BUILD)/$(TARGET).bnr

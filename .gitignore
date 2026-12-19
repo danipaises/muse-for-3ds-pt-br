@@ -43,3 +43,8 @@ device.json.bak
 pairing.json
 sdk_token
 .venv/
+
+# Países Muse build outputs and local installation archives
+/PaisesMuseCharm3DS.*
+/dist/
+/paises-muse/

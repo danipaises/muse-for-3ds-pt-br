@@ -1,86 +1,67 @@
 name: Build and test
 on:
   push:
-    branches: [main]
+    branches: [main, codex/muse-charm-pt-br]
   pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   offline:
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
       - run: python -m pip install ziglang==0.15.2 pillow
       - run: python tests/run.py .
-      - shell: bash
-        run: bash tools/ui_preview/build.sh
-      - uses: actions/upload-artifact@v6
+      - run: bash tools/ui_preview/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview
           path: tools/ui_preview/out/*.png
           if-no-files-found: error
+
   transfer:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: python -m pip install cryptography
       - run: bash tests/transfer.sh
+
   native:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build 3DSX
+      - name: Build 3DSX and SMDH
         run: |
           export DOCKER_CONFIG="$RUNNER_TEMP/muse-docker"
           mkdir -p "$DOCKER_CONFIG"
-          docker run --rm --network none -v "$PWD:/src" -w /src \
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
             devkitpro/devkitarm@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5 \
             bash build.sh -j4
-          test -s muse.3dsx && test -s muse.smdh && test -s muse.elf
-      - uses: actions/upload-artifact@v6
+      - name: Build CIA and installation ZIP
+        run: bash tools/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: muse
-          path: |
-            muse.3dsx
-            muse.smdh
-            muse.elf
-          if-no-files-found: error
-  cia:
-    if: github.event_name == 'workflow_dispatch'
-    needs: [native, offline, transfer]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v7
-        with:
-          name: muse
-      - shell: bash
-        run: |
-          bash tools/get-cia-tools.sh
-          tools/bin/bannertool.exe makesmdh -s Muse -l "Muse - Meta Muse on your 3DS" -p Bryan -i resources/icon.png -o cia.smdh
-          tools/bin/bannertool.exe makebanner -i resources/banner.png -a resources/banner.wav -o muse.bnr
-          tools/bin/makerom.exe -f cia -target t -elf muse.elf -rsf app.rsf -icon cia.smdh -banner muse.bnr -o muse.cia
-          test -s muse.cia
-      - uses: actions/upload-artifact@v6
-        with:
-          name: cia
-          path: muse.cia
+          name: PaisesMuseCharm3DS
+          path: dist/
           if-no-files-found: error

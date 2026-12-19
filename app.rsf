@@ -8,13 +8,13 @@
 # with a real Nintendo title.
 
 BasicInfo:
-  Title                   : "Muse"
-  ProductCode             : "CTR-P-MUSE"
+  Title                   : "Paises"
+  ProductCode             : "CTR-P-PMCH"
   Logo                    : Homebrew
 
 TitleInfo:
   Category                : Application
-  UniqueId                : 0xFC1A6   # "MU5E" — muse-for-3ds
+  UniqueId                : 0xFC2D7   # Paises Muse Charm 3DS
 
 Option:
   UseOnSD                 : true
